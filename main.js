@@ -206,9 +206,19 @@ ipcMain.handle('cookies:update', async () => {
 ipcMain.on('video:runProcessWithLayout', (event, { url, filePath, parts, partDuration, savePath, encoder }) => {
     const resourcesPath = app.isPackaged ? process.resourcesPath : __dirname;
     
-    const pythonScriptPath = app.isPackaged
+    // Sử dụng editor.exe nếu đã build, nếu không thì dùng editor.py với Python
+    const editorExePath = app.isPackaged
+      ? path.join(resourcesPath, 'editor.exe')
+      : path.join(__dirname, 'editor.exe');
+    
+    const editorPyPath = app.isPackaged
       ? path.join(resourcesPath, 'editor.py')
-      : path.join(resourcesPath, 'editor.py'); 
+      : path.join(__dirname, 'editor.py');
+    
+    // Kiểm tra xem có editor.exe không, nếu có thì dùng, nếu không thì dùng Python
+    const pythonScriptPath = (app.isPackaged && fs.existsSync(editorExePath)) || (!app.isPackaged && fs.existsSync(editorExePath))
+      ? editorExePath
+      : editorPyPath;
       
     const resourcesPathForPython = app.isPackaged
       ? process.resourcesPath
@@ -228,9 +238,11 @@ ipcMain.on('video:runProcessWithLayout', (event, { url, filePath, parts, partDur
       args.push('--url', url);
     }
 
-    const commandToRun = 'py';
+    // Nếu dùng editor.exe thì không cần Python
+    const commandToRun = pythonScriptPath.endsWith('.exe') ? pythonScriptPath : 'py';
+    const finalArgs = pythonScriptPath.endsWith('.exe') ? args.slice(1) : args; // Bỏ đường dẫn exe nếu dùng exe trực tiếp
 
-    const pythonProcess = spawn(commandToRun, args, { 
+    const pythonProcess = spawn(commandToRun, finalArgs, { 
       env: { 
         ...process.env, 
         PYTHONIOENCODING: 'utf-8',

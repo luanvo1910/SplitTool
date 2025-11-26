@@ -12,6 +12,7 @@
 # PyInstaller files
 *.spec
 downloader.exe  # File bạn tự biên dịch
+# editor.exe ở root sẽ được dùng cho build, không ignore
 
 # Electron-builder output
 /release

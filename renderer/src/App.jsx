@@ -26,8 +26,7 @@ function App() {
   const [progress, setProgress] = useState(0);
   const [splitMode, setSplitMode] = useState('duration');
   
-  const [videoQueue, setVideoQueue] = useState([]); // Array of {type: 'url'|'file', value: string}
-  const [selectedFiles, setSelectedFiles] = useState([]); // Array of file paths for display
+  const [videoQueue, setVideoQueue] = useState([]); // Array of {id: string, type: 'url'|'file', value: string}
   const [currentQueueIndex, setCurrentQueueIndex] = useState(0);
   
   const [updateInfo, setUpdateInfo] = useState(null); 
@@ -243,39 +242,76 @@ function App() {
   const handleSelectVideoFile = async () => {
     const filePath = await window.electronAPI.openVideoDialog();
     if (filePath) {
-      // Add to selected files list for display
-      setSelectedFiles(prev => [...prev, filePath]);
-      setUpdateStatus(`Đã thêm file: ${filePath}`);
+      // Add to queue with unique ID
+      const newItem = { 
+        id: `file-${Date.now()}-${Math.random()}`, 
+        type: 'file', 
+        value: filePath 
+      };
+      setVideoQueue(prev => [...prev, newItem]);
+      setUpdateStatus(`Đã thêm file vào hàng đợi`);
+    }
+  };
+
+  const handleAddUrl = () => {
+    const urlsText = urlInputRef.current.value;
+    if (!urlsText.trim()) {
+      alert('Vui lòng nhập ít nhất một link YouTube.');
+      return;
+    }
+    const urls = urlsText.split('\n')
+                         .map(url => url.trim())
+                         .filter(url => url.startsWith('http'));
+    if (urls.length === 0) {
+      alert('Không tìm thấy link YouTube hợp lệ. (Phải bắt đầu bằng http và mỗi link 1 dòng).');
+      return;
+    }
+    const newItems = urls.map(url => ({
+      id: `url-${Date.now()}-${Math.random()}`,
+      type: 'url',
+      value: url
+    }));
+    setVideoQueue(prev => [...prev, ...newItems]);
+    urlInputRef.current.value = ''; // Clear input
+    setUpdateStatus(`Đã thêm ${urls.length} link vào hàng đợi`);
+  };
+
+  const handleRemoveFromQueue = (itemId) => {
+    if (isRendering) {
+      alert('Không thể xóa video khi đang render. Vui lòng hủy render trước.');
+      return;
+    }
+    setVideoQueue(prev => prev.filter(item => item.id !== itemId));
+    setUpdateStatus('Đã xóa video khỏi hàng đợi');
+  };
+
+  const handleClearQueue = () => {
+    if (isRendering) {
+      alert('Không thể xóa hàng đợi khi đang render. Vui lòng hủy render trước.');
+      return;
+    }
+    if (window.confirm('Bạn có chắc muốn xóa tất cả video khỏi hàng đợi?')) {
+      setVideoQueue([]);
+      urlInputRef.current.value = '';
+      setUpdateStatus('Đã xóa tất cả video khỏi hàng đợi');
     }
   };
 
   const handleRunRender = () => {
-    // Get URLs from textarea
-    const urlsText = urlInputRef.current.value;
-    const urls = urlsText.split('\n')
-                         .map(url => url.trim())
-                         .filter(url => url.startsWith('http'));
-    
-    // Combine selected files and URLs
-    const fileItems = selectedFiles.map(filePath => ({ type: 'file', value: filePath }));
-    const urlItems = urls.map(url => ({ type: 'url', value: url }));
-    const allVideos = [...fileItems, ...urlItems];
-    
-    if (allVideos.length === 0) {
-      return alert('Vui lòng chọn video từ máy tính HOẶC nhập ít nhất một link YouTube.');
+    if (videoQueue.length === 0) {
+      return alert('Hàng đợi trống! Vui lòng thêm video từ máy tính hoặc link YouTube.');
     }
     
     if (isRendering) return;
     
-    const startLog = `Bắt đầu xử lý hàng đợi ${allVideos.length} video...\n`;
+    const startLog = `Bắt đầu xử lý hàng đợi ${videoQueue.length} video...\n`;
     setLog(startLog);
     fullLogRef.current = startLog;
     
     setIsRendering(true);
-    setUpdateStatus(`Đã xếp ${allVideos.length} video vào hàng đợi.`); 
-    setVideoQueue(allVideos); 
+    setUpdateStatus(`Đã bắt đầu render ${videoQueue.length} video.`); 
     setCurrentQueueIndex(0); 
-    runJob(0, allVideos);
+    runJob(0, videoQueue);
   };
 
   const handleBrowse = async () => {
@@ -299,7 +335,6 @@ function App() {
     if(savePathInputRef.current) savePathInputRef.current.value = '';
     setIsRendering(false); 
     setVideoQueue([]); 
-    setSelectedFiles([]);
     setCurrentQueueIndex(0);
     setUpdateStatus('');
     setUpdateInfo(null); 
@@ -357,7 +392,12 @@ function App() {
         splitMode={splitMode}
         onSplitModeChange={(e) => setSplitMode(e.target.value)}
         onSelectVideoFile={handleSelectVideoFile}
-        selectedFiles={selectedFiles}
+        onAddUrl={handleAddUrl}
+        onRemoveFromQueue={handleRemoveFromQueue}
+        onClearQueue={handleClearQueue}
+        videoQueue={videoQueue}
+        currentQueueIndex={currentQueueIndex}
+        isRendering={isRendering}
         updateStatus={updateStatus}
         isUpdateAvailable={updateInfo !== null}
         isDownloadingUpdate={isDownloadingUpdate}

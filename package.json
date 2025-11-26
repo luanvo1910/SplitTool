@@ -1,6 +1,6 @@
 {
   "name": "project-rb",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Ứng dụng cắt video thành nhiều phần",
   "main": "main.js",
   "scripts": {
@@ -40,6 +40,13 @@
       {
         "from": "editor.py",
         "to": "."
+      },
+      {
+        "from": "dist/editor.exe",
+        "to": ".",
+        "filter": [
+          "editor.exe"
+        ]
       }
     ],
 

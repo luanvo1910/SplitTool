@@ -10,7 +10,11 @@ function ControlsPane(props) {
     onOpenLogModal,
     splitMode, onSplitModeChange,
     onSelectVideoFile,
-    selectedFiles,
+    onAddUrl,
+    onRemoveFromQueue,
+    onClearQueue,
+    videoQueue,
+    currentQueueIndex,
     // <<< NHẬN PROPS MỚI CHO UPDATE >>>
     updateStatus,
     isUpdateAvailable,
@@ -22,12 +26,15 @@ function ControlsPane(props) {
   
   return (
     <div className="controls-pane">
-      <h2>Bảng điều khiển</h2>
+      <div className="controls-pane-header">
+        <h2>Bảng điều khiển</h2>
+      </div>
+      <div className="controls-pane-content">
       <div className="control-group">
-        <label>Nguồn video:</label>
-        <div className="button-group" style={{ marginBottom: '10px' }}>
+        <label>Thêm video vào hàng đợi:</label>
+        <div className="button-group" style={{ marginBottom: '12px' }}>
           <button onClick={onSelectVideoFile} disabled={isRendering || isDownloadingUpdate}>
-            Chọn video từ máy tính
+            📁 Chọn file video
           </button>
         </div>
         <label htmlFor="youtube-url">HOẶC nhập link YouTube (Mỗi link 1 dòng):</label>
@@ -35,19 +42,71 @@ function ControlsPane(props) {
           id="youtube-url" 
           ref={refs.urlInputRef} 
           placeholder="Dán MỘT hoặc NHIỀU link YouTube, mỗi link một dòng..." 
-          rows="5"
+          rows="3"
           disabled={isRendering || isDownloadingUpdate}
+          style={{ marginBottom: '10px' }}
         />
-        {props.selectedFiles && props.selectedFiles.length > 0 && (
-          <div style={{ marginTop: '10px', fontSize: '12px', color: '#888' }}>
-            <strong>File đã chọn ({props.selectedFiles.length}):</strong>
-            <ul style={{ margin: '5px 0', paddingLeft: '20px' }}>
-              {props.selectedFiles.map((file, idx) => (
-                <li key={idx} style={{ wordBreak: 'break-all' }}>{file}</li>
+        <button 
+          onClick={onAddUrl} 
+          disabled={isRendering || isDownloadingUpdate}
+          style={{ width: '100%', marginBottom: '10px' }}
+        >
+          ➕ Thêm link vào hàng đợi
+        </button>
+      </div>
+
+      <div className="control-group">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+          <label style={{ margin: 0 }}>Hàng đợi video ({videoQueue?.length || 0}):</label>
+          {videoQueue && videoQueue.length > 0 && (
+            <button 
+              onClick={onClearQueue} 
+              disabled={isRendering || isDownloadingUpdate}
+              style={{ 
+                padding: '6px 12px', 
+                fontSize: '0.85rem',
+                background: 'var(--danger)'
+              }}
+            >
+              Xóa tất cả
+            </button>
+          )}
+        </div>
+        <div style={{ 
+          maxHeight: '250px', 
+          overflowY: 'auto', 
+          border: '1px solid var(--border-color)', 
+          borderRadius: '12px',
+          padding: '12px',
+          background: 'var(--tertiary-bg)'
+        }}>
+          {videoQueue && videoQueue.length > 0 ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              {videoQueue.map((item, idx) => (
+                <div 
+                  key={item.id}
+                  className={`queue-item ${idx === currentQueueIndex && isRendering ? 'active' : ''}`}
+                >
+                  <span className="queue-item-content">
+                    {idx + 1}. {item.type === 'file' ? `📁 ${item.value.split('\\').pop()}` : `🔗 ${item.value}`}
+                  </span>
+                  <div className="queue-item-actions">
+                    <button
+                      onClick={() => onRemoveFromQueue(item.id)}
+                      disabled={isRendering || isDownloadingUpdate}
+                    >
+                      Xóa
+                    </button>
+                  </div>
+                </div>
               ))}
-            </ul>
-          </div>
-        )}
+            </div>
+          ) : (
+            <div style={{ color: 'var(--secondary-text)', textAlign: 'center', padding: '20px' }}>
+              Hàng đợi trống. Thêm video hoặc link để bắt đầu.
+            </div>
+          )}
+        </div>
       </div>
       
       <div className="control-group">
@@ -126,17 +185,13 @@ function ControlsPane(props) {
 
       {/* --- NÚT RENDER CHÍNH --- */}
       <div className="control-group action-buttons">
-        <button id="runButton" onClick={onRunRender} disabled={isRendering || isDownloadingUpdate || isUpdateAvailable}>
-          {isRendering ? 'ĐANG RENDER HÀNG ĐỢI...' : 'BẮT ĐẦU RENDER'}
+        <button 
+          id="runButton" 
+          onClick={onRunRender} 
+          disabled={isRendering || isDownloadingUpdate || isUpdateAvailable || !videoQueue || videoQueue.length === 0}
+        >
+          {isRendering ? 'ĐANG RENDER HÀNG ĐỢI...' : `BẮT ĐẦU RENDER (${videoQueue?.length || 0} video)`}
         </button>
-      </div>
-
-      <div className="log-container">
-        <div className="log-header">
-          <h3>Nhật ký xử lý:</h3>
-          <button className="view-log-btn" onClick={onOpenLogModal}>Xem chi tiết</button>
-        </div>
-        <pre id="log-output" ref={refs.logOutputRef}>{log}</pre>
       </div>
 
       {/* Nút Reset / Hủy */}
@@ -146,6 +201,16 @@ function ControlsPane(props) {
       {isRendering && (
          <button id="newProjectButton" onClick={onReset} style={{backgroundColor: '#ff3b30'}}>HỦY HÀNG ĐỢI</button>
       )}
+      </div>
+      <div className="controls-pane-footer">
+        <div className="log-container">
+          <div className="log-header">
+            <h3>Nhật ký xử lý:</h3>
+            <button className="view-log-btn" onClick={onOpenLogModal}>Xem chi tiết</button>
+          </div>
+          <pre id="log-output" ref={refs.logOutputRef}>{log}</pre>
+        </div>
+      </div>
     </div>
   );
 }
