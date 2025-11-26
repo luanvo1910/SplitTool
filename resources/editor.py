@@ -9,8 +9,31 @@ import shutil
 import base64
 import io
 import threading
-import yt_dlp 
 import math
+
+# --- TỰ ĐỘNG CÀI ĐẶT yt-dlp NẾU THIẾU ---
+def ensure_yt_dlp():
+    """Tự động cài đặt yt-dlp nếu chưa có"""
+    try:
+        import yt_dlp
+        return True
+    except ImportError:
+        print("STATUS: Đang cài đặt yt-dlp...", flush=True)
+        try:
+            # Cài đặt yt-dlp bằng pip
+            subprocess.check_call([
+                sys.executable, '-m', 'pip', 'install', '--quiet', '--upgrade', 'yt-dlp'
+            ], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            print("STATUS: Đã cài đặt yt-dlp thành công!", flush=True)
+            # Import lại sau khi cài đặt
+            import yt_dlp
+            return True
+        except subprocess.CalledProcessError as e:
+            print(f"PYTHON_ERROR: Không thể cài đặt yt-dlp. Vui lòng cài đặt thủ công bằng lệnh: pip install yt-dlp", file=sys.stderr, flush=True)
+            return False
+        except Exception as e:
+            print(f"PYTHON_ERROR: Lỗi khi cài đặt yt-dlp: {e}", file=sys.stderr, flush=True)
+            return False
 
 if sys.stdout.encoding != 'utf-8': sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
 if sys.stderr.encoding != 'utf-8': sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8')
@@ -60,6 +83,8 @@ def ffmpeg_safe_path(path):
     return path
 
 # --- LOGIC TẢI XUỐNG BẰNG THƯ VIỆN YT-DLP ---
+# Lưu ý: yt_dlp sẽ được import sau khi setup path trong __main__
+
 def ytdlp_progress_hook(d):
     # Gửi % download (đã bị App.jsx ẩn đi)
     if d['status'] == 'downloading':
@@ -82,13 +107,15 @@ def fetch_video_metadata(url, cookies_path):
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl: return ydl.extract_info(url, download=False)
     except yt_dlp.utils.DownloadError as e:
-        if 'HTTP Error 403' in str(e): sys.exit(403)
+        if 'HTTP Error 403' in str(e):
+            print(f"PYTHON_ERROR: Video yêu cầu cookies. {e}", file=sys.stderr, flush=True)
+            raise Exception(f"Video yêu cầu cookies: {e}")
         print(f"PYTHON_ERROR: {e}", file=sys.stderr, flush=True)
-        sys.exit(1)
+        raise Exception(f"Lỗi tải metadata: {e}")
     except Exception as e:
         # Bắt các lỗi encoding khác
         print(f"PYTHON_ERROR: {e}", file=sys.stderr, flush=True)
-        sys.exit(1)
+        raise Exception(f"Lỗi không xác định: {e}")
 
 def download_main_video(url, ffmpeg_path, dest_path, cookies_path):
     output_template = os.path.splitext(dest_path)[0]
@@ -113,13 +140,15 @@ def download_main_video(url, ffmpeg_path, dest_path, cookies_path):
         if os.path.exists(final_dest_path_with_ext) and final_dest_path_with_ext != dest_path:
              os.rename(final_dest_path_with_ext, dest_path)
     except yt_dlp.utils.DownloadError as e:
-        if 'HTTP Error 403' in str(e): sys.exit(403)
+        if 'HTTP Error 403' in str(e):
+            print(f"PYTHON_ERROR: Video yêu cầu cookies. {e}", file=sys.stderr, flush=True)
+            raise Exception(f"Video yêu cầu cookies: {e}")
         print(f"PYTHON_ERROR: {e}", file=sys.stderr, flush=True)
-        sys.exit(1)
+        raise Exception(f"Lỗi tải video: {e}")
     except Exception as e:
         # Bắt các lỗi encoding khác
         print(f"PYTHON_ERROR: {e}", file=sys.stderr, flush=True)
-        sys.exit(1)
+        raise Exception(f"Lỗi không xác định khi tải video: {e}")
 
 # --- CÁC HÀM XỬ LÝ FFMPEG ---
 def run_command_with_live_output(cmd, total_duration=None):
@@ -162,91 +191,21 @@ def download_thumbnail(thumbnail_url, dest_path):
     urllib.request.urlretrieve(thumbnail_url, dest_path)
     if not os.path.exists(dest_path): raise FileNotFoundError("Could not download thumbnail")
 
-def build_ffmpeg_filter(layout, input_map, start, duration, part_num, resources_path):
-    layout.sort(key=lambda x: int(x.get('zIndex', 0)))
-    filters, last_stream = ["color=s=720x1280:c=black[canvas]"], "canvas"
-    overlay_count = 0
-    
-    for item in layout:
-        if item.get('type') == 'text' or item.get('id') not in input_map: continue
-        
-        input_index = input_map.get(item['id'])
-        w = item.get('width', 720) 
-        h = item.get('height', 1280)
-        x = item.get('x', 0) 
-        y = item.get('y', 0) 
-        
-        scaled_stream, output_stream = f"s{overlay_count}", f"bg{overlay_count + 1}"
-        
-        scale_filter = f"scale={w}:{h},setsar=1"
-        
-        if item['type'] == 'video': filters.append(f"[{input_index}:v]trim=start={start}:duration={duration},setpts=PTS-STARTPTS,{scale_filter}[{scaled_stream}]")
-        else: filters.append(f"[{input_index}:v]{scale_filter}[{scaled_stream}]") 
-        
-        filters.append(f"[{last_stream}][{scaled_stream}]overlay={x}:{y}[{output_stream}]")
-        last_stream, overlay_count = output_stream, overlay_count + 1
-    
-    for item in layout:
-      if item.get('type') == 'text':
-        style = item.get("textStyle", {}); content = item.get("content", " ")
-        text_to_draw = f"Part {part_num}" if item.get('id') == 'text-placeholder' else str(content)
-        text_to_draw = text_to_draw.replace("'", "'").replace(":", "\\:").replace("%", "\\%")
-        font_size = style.get("fontSize", 70); font_color = hex_to_ffmpeg_color(style.get("fontColor", "#FFFFFF"))
-        border_w = style.get("outlineWidth", 2); border_color = hex_to_ffmpeg_color(style.get("outlineColor", "#000000"))
-        shadow_color = hex_to_ffmpeg_color(style.get("shadowColor", "#000000"), "80")
-        shadow_x = style.get("shadowDepth", 2); shadow_y = style.get("shadowDepth", 2)
-        font_family_name = style.get("fontFamily", "arial.ttf").replace("'", "").replace(":", "\\:")
+def get_video_duration(video_path, ffprobe_path):
+    """Lấy thời lượng video từ file bằng ffprobe"""
+    try:
+        cmd = [
+            ffprobe_path, '-v', 'error', '-show_entries', 'format=duration',
+            '-of', 'default=noprint_wrappers=1:nokey=1', video_path
+        ]
+        result = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8')
+        duration = float(result.stdout.strip())
+        return duration
+    except Exception as e:
+        print(f"PYTHON_ERROR: Không thể lấy thời lượng video: {e}", file=sys.stderr, flush=True)
+        raise Exception(f"Không thể lấy thời lượng video: {e}")
 
-        text_x_base = item.get('x', 0)
-        text_w_base = item.get('width', 720) 
-        text_y_base = item.get('y', 0)
-        text_h_base = item.get('height', 100)
-        
-        text_x = (text_x_base or 0) + ((text_w_base or 720) / 2)
-        text_y = (text_y_base or 0) + ((text_h_base or 100) / 2)
-
-        box_color_hex = style.get("boxColor", "#000000")
-        box_opacity = style.get("boxOpacity", 0.5) 
-        box_padding = style.get("boxPadding", 10) 
-        box_opacity_hex = format(int(box_opacity * 255), 'x').zfill(2)
-        box_color_ffmpeg = hex_to_ffmpeg_color(box_color_hex, box_opacity_hex)
-        font_filename = font_family_name if font_family_name else "arial.ttf"
-        font_file_path = os.path.join(resources_path, 'assets', font_filename)
-        safe_font_file_path = ffmpeg_safe_path(font_file_path)
-
-        drawtext_filter = (
-            f"drawtext="
-            f"fontfile='{safe_font_file_path}':" 
-            f"text='{text_to_draw}':"
-            f"fontsize={font_size}:"
-            f"fontcolor={font_color}:"
-            f"x={text_x}-(text_w/2):"
-            f"y={text_y}-(text_h/2):"
-            f"borderw={border_w}:"
-            f"bordercolor={border_color}:"
-            f"shadowcolor={shadow_color}:"
-            f"shadowx={shadow_x}:"
-            f"shadowy={shadow_y}:"
-            f"box=1:"
-            f"boxcolor={box_color_ffmpeg}:"
-            f"boxborderw={box_padding}"
-        )
-        
-        output_stream = f"txt{overlay_count}"; filters.append(f"[{last_stream}]{drawtext_filter}[{output_stream}]")
-        last_stream = output_stream; overlay_count += 1
-        
-    if last_stream != "canvas": filters.append(f"[{last_stream}]copy[final_v]")
-    else: filters.append(f"[canvas]copy[final_v]")
-    filters.append(f"[0:a]atrim=start={start}:duration={duration},asetpts=PTS-STARTPTS[final_a]")
-    return ";".join(filters), "final_v"
-
-def process_video(url, num_parts, save_path, part_duration, layout_file, encoder, resources_path, user_data_path):
-    with open(layout_file, 'r', encoding='utf-8') as f: layout = json.load(f)
-
-    # =================================================================
-    # <<< SỬA LỖI TẠI ĐÂY: Sử dụng user_data_path cho TOÀN BỘ >>>
-    # =================================================================
-    
+def process_video(url, file_path, num_parts, save_path, part_duration, encoder, resources_path, user_data_path):
     # Đảm bảo output_dir dùng user_data_path nếu save_path rỗng
     output_dir = save_path or os.path.join(user_data_path, "output")
     
@@ -255,21 +214,39 @@ def process_video(url, num_parts, save_path, part_duration, layout_file, encoder
     
     # Tạo các thư mục an toàn này
     os.makedirs(output_dir, exist_ok=True)
-    os.makedirs(temp_dir, exist_ok=True) # Dòng 158 cũ bây giờ đã an toàn
-    
-    # =================================================================
+    os.makedirs(temp_dir, exist_ok=True)
     
     ffmpeg_path = get_executable_path("ffmpeg", resources_path)
+    ffprobe_path = get_executable_path("ffprobe", resources_path)
     user_cookie_path = os.path.join(user_data_path, 'cookies.txt')
     cookies_path_to_use = user_cookie_path if os.path.exists(user_cookie_path) else ""
 
     try:
-        print("STATUS: Lấy thông tin video...", flush=True)
-        video_info = fetch_video_metadata(url, cookies_path_to_use)
-        
-        title, video_id, thumbnail_url, total_duration = video_info['title'], video_info['id'], video_info['thumbnail'], video_info.get('duration', 0)
-        if not total_duration: raise Exception("Could not get video duration.")
-        sanitized_title = sanitize_filename(title)
+        # Xác định nguồn video (file hoặc URL)
+        if file_path:
+            print("STATUS: Đang xử lý video từ file...", flush=True)
+            if not os.path.exists(file_path):
+                raise Exception(f"File không tồn tại: {file_path}")
+            main_video_path = file_path
+            # Lấy tên file không có extension để đặt tên output
+            base_name = os.path.splitext(os.path.basename(file_path))[0]
+            sanitized_title = sanitize_filename(base_name)
+            # Lấy thời lượng từ file
+            print("STATUS: Lấy thông tin video...", flush=True)
+            total_duration = get_video_duration(main_video_path, ffprobe_path)
+        elif url:
+            print("STATUS: Lấy thông tin video...", flush=True)
+            video_info = fetch_video_metadata(url, cookies_path_to_use)
+            title, video_id, total_duration = video_info['title'], video_info['id'], video_info.get('duration', 0)
+            if not total_duration: raise Exception("Could not get video duration.")
+            sanitized_title = sanitize_filename(title)
+            
+            print("STATUS: Tải video chính...", flush=True)
+            main_video_path = os.path.join(temp_dir, f"{video_id}.mp4")
+            if not os.path.exists(main_video_path):
+                 download_main_video(url, ffmpeg_path, main_video_path, cookies_path_to_use)
+        else:
+            raise Exception("Phải cung cấp URL hoặc file_path")
         
         try:
             part_duration = float(part_duration)
@@ -285,61 +262,58 @@ def process_video(url, num_parts, save_path, part_duration, layout_file, encoder
         
         actual_num_parts = int(actual_num_parts)
         
-        print("STATUS: Tải video chính...", flush=True)
-        # Sửa: file tạm phải nằm trong temp_dir an toàn
-        main_video_path = os.path.join(temp_dir, f"{video_id}.mp4")
-        if not os.path.exists(main_video_path):
-             download_main_video(url, ffmpeg_path, main_video_path, cookies_path_to_use)
-        
-        print("STATUS: Tải thumbnail...", flush=True)
-        # Sửa: file tạm phải nằm trong temp_dir an toàn
-        thumbnail_path = os.path.join(temp_dir, f"{video_id}_thumb.jpg")
-        if not os.path.exists(thumbnail_path): download_thumbnail(thumbnail_url, thumbnail_path)
-        
         for i in range(actual_num_parts):
-            part_num = i + 1; start_time = i * part_duration
+            part_num = i + 1
+            start_time = i * part_duration
             
             output_path = os.path.join(output_dir, f"{sanitized_title}_Part_{part_num}.mp4")
-            print(f"STATUS: Render Part {part_num}/{actual_num_parts}...", flush=True)
+            print(f"STATUS: Cắt Part {part_num}/{actual_num_parts}...", flush=True)
             
+            # Lệnh ffmpeg đơn giản để cắt video
             cmd = [
                 ffmpeg_path, '-y', 
                 '-hide_banner', 
                 '-loglevel', 'error', 
-                '-i', main_video_path, 
-                '-i', thumbnail_path
+                '-i', main_video_path,
+                '-ss', str(start_time),
+                '-t', str(part_duration),
+                '-c', 'copy'  # Copy stream để nhanh hơn, không re-encode
             ]
             
-            input_map = {'video-placeholder': 0, 'thumbnail-placeholder': 1}; image_index = 2
-            for item in layout:
-                if item['type'] == 'image' and item['source'] and item['source'].startswith('data:image'):
-                    try:
-                        header, encoded = item['source'].split(',', 1); image_format = header.split(';')[0].split('/')[1]
-                        image_data = base64.b64decode(encoded)
-                        # Sửa: file tạm phải nằm trong temp_dir an toàn
-                        temp_image_path = os.path.join(temp_dir, f"temp_img_{item['id']}.{image_format}")
-                        with open(temp_image_path, 'wb') as img_f: img_f.write(image_data)
-                        cmd += ['-i', temp_image_path]; input_map[item['id']] = image_index; image_index += 1
-                    except Exception as e: print(f"Warning: Could not process image {item['id']}: {e}")
+            # Nếu encoder không phải copy, dùng encoder được chỉ định
+            if encoder != 'copy':
+                cmd = [
+                    ffmpeg_path, '-y', 
+                    '-hide_banner', 
+                    '-loglevel', 'error', 
+                    '-i', main_video_path,
+                    '-ss', str(start_time),
+                    '-t', str(part_duration)
+                ]
+                if 'nvenc' in encoder: 
+                    cmd += ['-c:v', encoder, '-preset', 'p5', '-cq', '23', '-b:v', '0']
+                elif 'amf' in encoder: 
+                    cmd += ['-c:v', encoder, '-quality', 'balanced', '-qp', '23']
+                elif 'qsv' in encoder: 
+                    cmd += ['-c:v', encoder, '-preset', 'medium', '-global_quality', '23']
+                else: 
+                    cmd += ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-threads', '4']
+                cmd += ['-c:a', 'aac', '-b:a', '192k']
             
-            filter_complex, final_video_stream = build_ffmpeg_filter(layout, input_map, start_time, part_duration, part_num, resources_path)
-            
-            cmd += ['-filter_complex', filter_complex, '-map', f'[{final_video_stream}]', '-map', '[final_a]']
-            if 'nvenc' in encoder: cmd += ['-c:v', encoder, '-preset', 'p5', '-cq', '23', '-b:v', '0']
-            elif 'amf' in encoder: cmd += ['-c:v', encoder, '-quality', 'balanced', '-qp', '23']
-            elif 'qsv' in encoder: cmd += ['-c:v', encoder, '-preset', 'medium', '-global_quality', '23']
-            else: cmd += ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-threads', '4']
-            cmd += ['-c:a', 'aac', '-b:a', '192k', '-r', '30', '-shortest', output_path]
-            print(f"STATUS: Khởi tạo FFMPEG cho Part {part_num} (có thể mất vài phút)...", flush=True)
+            cmd.append(output_path)
             
             run_command_with_live_output(cmd, total_duration=part_duration)
             print(f"RESULT:{output_path}", flush=True)
+            
         print("STATUS: Hoàn tất tất cả các phần!", flush=True)
+        print("LINK_SUCCESS", flush=True)
     except Exception as e:
-        print(f"PYTHON_ERROR: {e}", file=sys.stderr, flush=True)
+        error_msg = str(e)
+        print(f"PYTHON_ERROR: {error_msg}", file=sys.stderr, flush=True)
+        print(f"LINK_ERROR: {error_msg}", flush=True)
     finally:
-        print("STATUS: Dọn dẹp file tạm...", flush=True)
-        if os.path.exists(temp_dir): 
+        # Chỉ xóa temp_dir nếu là URL (file từ máy tính không cần xóa)
+        if url and os.path.exists(temp_dir): 
             try:
                 shutil.rmtree(temp_dir)
             except Exception as e:
@@ -349,12 +323,28 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Video Processing Script")
     parser.add_argument('--resources-path', required=True)
     parser.add_argument('--user-data-path', required=True)
-    parser.add_argument('--url', type=str, required=True)
-    parser.add_argument('--layout-file', type=str, required=True)
+    parser.add_argument('--url', type=str, default=None)
+    parser.add_argument('--file-path', type=str, default=None)
     parser.add_argument('--parts', type=int, default=1)
     parser.add_argument('--save-path', type=str, default="")
     parser.add_argument('--part-duration', type=str, default="0")
-    parser.add_argument('--encoder', type=str, default='libx264')
+    parser.add_argument('--encoder', type=str, default='copy')
     args = parser.parse_args()
     
-    process_video(args.url, args.parts, args.save_path, args.part_duration, args.layout_file, args.encoder, args.resources_path, args.user_data_path)
+    # Kiểm tra phải có URL hoặc file_path
+    if not args.url and not args.file_path:
+        print("PYTHON_ERROR: Phải cung cấp --url hoặc --file-path", file=sys.stderr, flush=True)
+        sys.exit(1)
+    
+    # Tự động cài đặt yt-dlp nếu chưa có (chỉ cần khi có URL)
+    if args.url:
+        if not ensure_yt_dlp():
+            sys.exit(1)
+        import yt_dlp
+    
+    try:
+        process_video(args.url, args.file_path, args.parts, args.save_path, args.part_duration, args.encoder, args.resources_path, args.user_data_path)
+        sys.exit(0)  # Thành công
+    except Exception as e:
+        # Lỗi đã được xử lý trong process_video, chỉ cần exit với code lỗi
+        sys.exit(1)  # Lỗi
