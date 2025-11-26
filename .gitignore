@@ -1,0 +1,40 @@
+# .gitignore
+
+# Dependencies
+/node_modules
+/renderer/node_modules
+
+# Build output
+/dist
+/build
+/renderer/dist
+
+# PyInstaller files
+*.spec
+downloader.exe  # File bạn tự biên dịch
+
+# Electron-builder output
+/release
+
+# Environment variables
+.env
+
+# yt_dlp (tự động cài đặt, không cần bundle)
+/resources/yt_dlp
+
+# Cookies và secrets
+cookies.txt
+resources/cookies.txt
+
+# Large DLL files (sẽ được bundle trong build)
+*.dll
+ffmpeg.exe
+ffprobe.exe
+ffplay.exe
+resources/ffmpeg.exe
+resources/ffprobe.exe
+resources/ffplay.exe
+resources/aria2c.exe
+resources/yt-dlp.exe
+resources/editor.exe
+yt-dlp.exe
